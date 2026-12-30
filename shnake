@@ -35,7 +35,7 @@ height=15
 window_left=0
 window_top=0
 touch_screen=false
-button_h=5
+button_h=6
 button_w=16
 
 # Define sprites and colors
@@ -168,7 +168,7 @@ UP_KEYS=(    "w" "k" "8" "${KEYS[UP]}" )
 DOWN_KEYS=(  "s" "j" "5" "${KEYS[DOWN]}" )
 RIGHT_KEYS=( "d" "l" "6" "${KEYS[RIGHT]}" )
 LEFT_KEYS=(  "a" "h" "4" "${KEYS[LEFT]}" )
-PAUSE_KEYS=( "p" $'\e' " " )
+PAUSE_KEYS=( "p" $'\e' " " $'\n' )
 
 # COLORS:
 declare -A CLRS=(
@@ -400,6 +400,30 @@ draw_bordered_rectangle() {
     printfc -f "$DFG" -b "$DBG" "\u2514%s\u2518" "$(repeat "$w" $'\u2500')"
 }
 
+get_click() {
+    local keycode="$1"
+    local prefix btn act col row seq char c
+
+    # Some terminals may send press and release events contiguously. Print them
+    # line by line
+    while IFS= read -rsn1 char; do
+        # Detect start of ANSI escape sequence
+        if [[ "$char" == $'\e' ]]; then
+            read -rsn2 -t 0.01 prefix
+            if [[ "$prefix" == "[<" ]]; then
+                seq=""
+                # Read until 'M' (press) or 'm' (release)
+                while IFS= read -rsn1 c && [[ "$c" != "M" && "$c" != "m" ]]; do
+                    seq+="$c"
+                done
+                IFS=';' read -r btn col row <<< "$seq"
+                act=$([[ "$c" == "M" ]] && echo "down" || echo "up")
+                printf '%s %s %s %s\n' "$btn" "$act" "$col" "$row"
+            fi
+        fi
+    done <<< "$keycode"
+}
+
 center_draw_window() {
     local w=$((cell_width * width))
     local h=$((cell_height * height))
@@ -459,11 +483,15 @@ center_draw_window() {
         rb_y=$lb_y
         db_x=$ub_x
         db_y=$((window_top + h + 5 + 2 * button_h))
+        qb_x=$lb_x
+        qb_y=$ub_y
+        qb_h=$(( (button_h + 1) / 2 ))
         draw_button $ub_x $ub_y $button_w $button_h "$DFG" "$DBG" "UP"
         draw_button $lb_x $lb_y $button_w $button_h "$DFG" "$DBG" "LEFT"
         draw_button $ob_x $ob_y $button_w $button_h "$DFG" "$DBG" "OK"
         draw_button $rb_x $rb_y $button_w $button_h "$DFG" "$DBG" "RIGHT"
         draw_button $db_x $db_y $button_w $button_h "$DFG" "$DBG" "DOWN"
+        draw_button $qb_x $qb_y $button_w $qb_h     "$DFG" "${CLRS[BRED]}" "BACK"
     fi
 
     local banner_key
@@ -472,10 +500,12 @@ center_draw_window() {
         show_banner
         while true; do
             get_key banner_key "0.01"
+
             if [[ "$banner_key" == $'\n' ]]; then
                 show_banner=false
                 break
             fi
+
             if check_winsize; then
                 return
             fi
@@ -586,6 +616,53 @@ get_key() {
             __key+="$read_char"
         done
     fi
+
+    local click btn act col row
+    if $touch_screen; then
+        click="$(get_click "$__key")"
+        if [[ -z "$click" ]]; then return; fi
+        while read -r btn act col row; do
+            if [[ -z "$btn" ]]; then
+                continue
+            fi
+            if ! [[ "$btn" == "0" && "$act" == "down" ]]; then
+                __key=""
+                continue
+            fi
+            if ((col >= ob_x && col < ob_x + button_w)) &&
+                ((row >= ob_y && row < ob_y + button_h)); then
+                __key=$'\n'
+                return
+            fi
+            if ((col >= ub_x && col < ub_x + button_w)) &&
+                ((row >= ub_y && row < ub_y + button_h)); then
+                __key="${UP_KEYS[0]}"
+                return
+            fi
+            if ((col >= db_x && col < db_x + button_w)) &&
+                ((row >= db_y && row < db_y + button_h)); then
+                __key="${DOWN_KEYS[0]}"
+                return
+            fi
+            if ((col >= lb_x && col < lb_x + button_w)) &&
+                ((row >= lb_y && row < lb_y + button_h)); then
+                __key="${LEFT_KEYS[0]}"
+                return
+            fi
+            if ((col >= rb_x && col < rb_x + button_w)) &&
+                ((row >= rb_y && row < rb_y + button_h)); then
+                __key="${RIGHT_KEYS[0]}"
+                return
+            fi
+            if ((col >= qb_x && col < qb_x + button_w)) &&
+                ((row >= qb_y && row < qb_y + qb_h)); then
+                __key="q"
+                return
+            fi
+
+            __key=""
+        done <<< "$click"
+    fi
 }
 
 draw_menu_items() {
@@ -626,6 +703,7 @@ ask_continue() {
     local up_down=("${UP_KEYS[@]}" "${DOWN_KEYS[@]}" $'\t')
     while true; do
         get_key menu_key
+
         if [[ "$menu_key" == $'\n' ]]; then
             break
         fi
@@ -836,6 +914,7 @@ game_over() {
     local go_key
     while true; do
         get_key go_key
+
         if [[ "$go_key" == $'\n' ]]; then
             break
         fi
