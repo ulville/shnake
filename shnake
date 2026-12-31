@@ -555,7 +555,7 @@ sort_array() {
     local _sa_tmp_arr=()
     local _sa_i _sa_j
     for _sa_i in "${_sa_arr[@]}"; do
-        ((_sa_tmp_arr[$_sa_i]++))
+        ((_sa_tmp_arr[_sa_i]++))
     done
     _sa_arr=()
     for _sa_i in "${!_sa_tmp_arr[@]}"; do
@@ -912,7 +912,8 @@ game_over() {
     generate_random_food
     running=false
     key_queue=()
-    if [[ $score -gt "${high_five[@]: -5:1}" ]]; then
+    local fifth="${high_five[@]: -5:1}"
+    if [[ $score -gt $fifth ]]; then
         save_high_score
     fi
     get_high_score
