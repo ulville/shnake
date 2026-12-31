@@ -12,11 +12,11 @@ Feed the snake to make it grow. Avoid walls and your own tail. Enjoy!
 
 ## Game Play
 
-![shnake new game screen record](/assets/shnake.gif)
-
-## Continue Last Game
-
 ![shnake continue screen record](/assets/shnake-continue.gif)
+
+## Touch Screen Controls
+
+![shnake touch screen record](/assets/touch.gif)
 
 ## Keyboard Controls
 
@@ -28,3 +28,5 @@ Feed the snake to make it grow. Avoid walls and your own tail. Enjoy!
 
 - Save high scores to a score-board file.
 - Save game on quit. Continue where you left from.
+- Set speed by `-i <interval_in_milliseconds>`
+- On-Screen controls for touch screens. Intended for mobile usage like Termux. Enable by `-t`
