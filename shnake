@@ -341,15 +341,15 @@ clear_rectangle_with_backcolor() {
     done
 }
 
-# draw_button x y w h fg bg t
+# draw_button x y w h t fg bg
 draw_button() {
     local x=$1
     local y=$2
     local w=$3
     local h=$4
-    local fg=$5
-    local bg=$6
-    local t=$7
+    local t=$5
+    local fg=$6
+    local bg=$7
     local wt=${#t}
 
     clear_rectangle_with_backcolor "$x" "$y" "$w" "$h" "$bg"
@@ -486,12 +486,20 @@ center_draw_window() {
         qb_x=$lb_x
         qb_y=$ub_y
         qb_h=$(( (button_h + 1) / 2 ))
-        draw_button $ub_x $ub_y $button_w $button_h "$DFG" "$DBG" "UP"
-        draw_button $lb_x $lb_y $button_w $button_h "$DFG" "$DBG" "LEFT"
-        draw_button $ob_x $ob_y $button_w $button_h "$DFG" "$DBG" "OK"
-        draw_button $rb_x $rb_y $button_w $button_h "$DFG" "$DBG" "RIGHT"
-        draw_button $db_x $db_y $button_w $button_h "$DFG" "$DBG" "DOWN"
-        draw_button $qb_x $qb_y $button_w $qb_h     "$DFG" "${CLRS[BRED]}" "BACK"
+
+        ub=("$ub_x" "$ub_y" "$button_w" "$button_h" UP   )
+        lb=("$lb_x" "$lb_y" "$button_w" "$button_h" LEFT )
+        ob=("$ob_x" "$ob_y" "$button_w" "$button_h" OK   )
+        rb=("$rb_x" "$rb_y" "$button_w" "$button_h" RIGHT)
+        db=("$db_x" "$db_y" "$button_w" "$button_h" DOWN )
+        qb=("$qb_x" "$qb_y" "$button_w" "$qb_h"     BACK )
+
+        draw_button "${ub[@]}" "$DFG" "$DBG"
+        draw_button "${lb[@]}" "$DFG" "$DBG"
+        draw_button "${ob[@]}" "$DFG" "$DBG"
+        draw_button "${rb[@]}" "$DFG" "$DBG"
+        draw_button "${db[@]}" "$DFG" "$DBG"
+        draw_button "${qb[@]}" "$DFG" "${CLRS[BRED]}"
     fi
 
     local banner_key
@@ -535,8 +543,9 @@ init_window() {
     old_lines="$LINES"
     old_columns="$COLUMNS"
     show_banner=true
-    # TODO Add on-screen buttons and mouse support for easier control in
-    # touch screen environments (eg. Termux)
+
+    declare -a -g ub lb ob rb db qb
+
     center_draw_window
 }
 
@@ -619,6 +628,7 @@ get_key() {
 
     local click btn act col row
     if $touch_screen; then
+        # TODO: Blink clicked button and/or ring_bell
         click="$(get_click "$__key")"
         if [[ -z "$click" ]]; then return; fi
         while read -r btn act col row; do
