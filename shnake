@@ -204,12 +204,13 @@ BENCHMARK_FILE="$SCRIPT_DIR/benchmark_shnake_$RUN_TIME"
 
 timeout_event_triggered() {
     local interval_ms=$1
+    local -n _last_update_time_us="$2"
     local current_time_us=${EPOCHREALTIME/[^0-9]/}
     local delta_t_us delta_t_ms
-    (( delta_t_us = current_time_us - last_update_time_us ))
+    (( delta_t_us = current_time_us - _last_update_time_us ))
     (( delta_t_ms = (delta_t_us + 500) / 1000 ))
     if (( delta_t_ms >= interval_ms )); then
-        last_update_time_us=$current_time_us
+        _last_update_time_us=$current_time_us
         return 0
     fi
     return 1
@@ -476,11 +477,13 @@ center_draw_window() {
         ub_x=$((screen_left + (screen_w - button_w) / 2))
         ub_y=$((window_top + h + 3))
         lb_x=$screen_left
+        lb_h=$(( button_h * 2 + 1 ))
         lb_y=$((window_top + h + 4 + button_h))
         ob_x=$ub_x
         ob_y=$lb_y
         rb_x=$((screen_left + screen_w - button_w))
         rb_y=$lb_y
+        rb_h=$lb_h
         db_x=$ub_x
         db_y=$((window_top + h + 5 + 2 * button_h))
         qb_x=$lb_x
@@ -488,9 +491,9 @@ center_draw_window() {
         qb_h=$(( (button_h + 1) / 2 ))
 
         ub=("$ub_x" "$ub_y" "$button_w" "$button_h" UP   )
-        lb=("$lb_x" "$lb_y" "$button_w" "$button_h" LEFT )
+        lb=("$lb_x" "$lb_y" "$button_w" "$lb_h"     LEFT )
         ob=("$ob_x" "$ob_y" "$button_w" "$button_h" OK   )
-        rb=("$rb_x" "$rb_y" "$button_w" "$button_h" RIGHT)
+        rb=("$rb_x" "$rb_y" "$button_w" "$rb_h"     RIGHT)
         db=("$db_x" "$db_y" "$button_w" "$button_h" DOWN )
         qb=("$qb_x" "$qb_y" "$button_w" "$qb_h"     BACK )
 
@@ -507,6 +510,7 @@ center_draw_window() {
     if "$show_banner"; then
         show_banner
         while true; do
+            revert_button
             get_key banner_key "0.01"
 
             if [[ "$banner_key" == $'\n' ]]; then
@@ -530,6 +534,8 @@ init_window() {
     hide_cursor on
     if $touch_screen; then
         click_tracking on
+        declare -a -g ub lb ob rb db qb
+        declare -a -g highlighted_button
     fi
     stty -echo
 
@@ -543,8 +549,6 @@ init_window() {
     old_lines="$LINES"
     old_columns="$COLUMNS"
     show_banner=true
-
-    declare -a -g ub lb ob rb db qb
 
     center_draw_window
 }
@@ -609,6 +613,28 @@ save_state() {
     } > "$SAVE_FILE"
 }
 
+revert_button() {
+    if (( ${#highlighted_button[@]} > 0 )) &&
+        timeout_event_triggered 50 btn_hl_last_update_time_us; then
+            draw_button "${highlighted_button[@]}" "$DFG" "$DBG"
+            highlighted_button=()
+            btn_hl_last_update_time_us=''
+    fi
+}
+
+highlight_button() {
+    local -n _btn="$1"
+
+    draw_button "${_btn[@]}" "$DFG" "${CLRS[BBLU]}"
+    highlighted_button=( "${_btn[@]}" )
+    btn_hl_last_update_time_us=${EPOCHREALTIME/[^0-9]/}
+
+    # (
+    #     native_sleep 0.1
+    #     draw_button "${_btn[@]}" "$DFG" "$DBG"
+    # ) &
+}
+
 get_key() {
     local -n __key="$1"
     local t="$2"
@@ -642,26 +668,31 @@ get_key() {
             if ((col >= ob_x && col < ob_x + button_w)) &&
                 ((row >= ob_y && row < ob_y + button_h)); then
                 __key=$'\n'
+                highlight_button ob
                 return
             fi
             if ((col >= ub_x && col < ub_x + button_w)) &&
                 ((row >= ub_y && row < ub_y + button_h)); then
                 __key="${UP_KEYS[0]}"
+                highlight_button ub
                 return
             fi
             if ((col >= db_x && col < db_x + button_w)) &&
                 ((row >= db_y && row < db_y + button_h)); then
                 __key="${DOWN_KEYS[0]}"
+                highlight_button db
                 return
             fi
             if ((col >= lb_x && col < lb_x + button_w)) &&
-                ((row >= lb_y && row < lb_y + button_h)); then
+                ((row >= lb_y && row < lb_y + lb_h)); then
                 __key="${LEFT_KEYS[0]}"
+                highlight_button lb
                 return
             fi
             if ((col >= rb_x && col < rb_x + button_w)) &&
-                ((row >= rb_y && row < rb_y + button_h)); then
+                ((row >= rb_y && row < rb_y + rb_h)); then
                 __key="${RIGHT_KEYS[0]}"
+                highlight_button rb
                 return
             fi
             if ((col >= qb_x && col < qb_x + button_w)) &&
@@ -712,7 +743,8 @@ ask_continue() {
     local menu_key
     local up_down=("${UP_KEYS[@]}" "${DOWN_KEYS[@]}" $'\t')
     while true; do
-        get_key menu_key
+        revert_button
+        get_key menu_key 0.01
 
         if [[ "$menu_key" == $'\n' ]]; then
             break
@@ -924,7 +956,8 @@ game_over() {
 
     local go_key
     while true; do
-        get_key go_key
+        revert_button
+        get_key go_key 0.01
 
         if [[ "$go_key" == $'\n' ]]; then
             break
@@ -1035,7 +1068,7 @@ main() {
 
     # MAIN GAME LOOP
     while true; do
-        if timeout_event_triggered $step_time; then
+        if timeout_event_triggered $step_time last_update_time_us; then
         # Updating Positions
             update_snake
             allow_move=true
@@ -1047,6 +1080,7 @@ main() {
             draw_score
         fi
         # Event Handling
+        revert_button
         get_key key "0.01"
 
         if ! "$allow_move" && [[ -n "$key" && "${#key_queue[@]}" -lt 2 ]]; then
