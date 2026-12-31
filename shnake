@@ -34,6 +34,9 @@ width=27
 height=15
 window_left=0
 window_top=0
+touch_screen=false
+button_h=6
+button_w=16
 
 # Define sprites and colors
 # shellcheck disable=SC2034
@@ -165,7 +168,7 @@ UP_KEYS=(    "w" "k" "8" "${KEYS[UP]}" )
 DOWN_KEYS=(  "s" "j" "5" "${KEYS[DOWN]}" )
 RIGHT_KEYS=( "d" "l" "6" "${KEYS[RIGHT]}" )
 LEFT_KEYS=(  "a" "h" "4" "${KEYS[LEFT]}" )
-PAUSE_KEYS=( "p" $'\e' " " )
+PAUSE_KEYS=( "p" $'\e' " " $'\n' )
 
 # COLORS:
 declare -A CLRS=(
@@ -199,25 +202,26 @@ RST="${CLRS[RST]}"
 RUN_TIME="$(printf "%(%Y-%m-%d_%H-%M-%S)T" "-1")"
 BENCHMARK_FILE="$SCRIPT_DIR/benchmark_shnake_$RUN_TIME"
 
-timeout_event_triggered () {
+timeout_event_triggered() {
     local interval_ms=$1
+    local -n _last_update_time_us="$2"
     local current_time_us=${EPOCHREALTIME/[^0-9]/}
     local delta_t_us delta_t_ms
-    (( delta_t_us = current_time_us - last_update_time_us ))
+    (( delta_t_us = current_time_us - _last_update_time_us ))
     (( delta_t_ms = (delta_t_us + 500) / 1000 ))
     if (( delta_t_ms >= interval_ms )); then
-        last_update_time_us=$current_time_us
+        _last_update_time_us=$current_time_us
         return 0
     fi
     return 1
 }
 
-start_timer () {
+start_timer() {
     local timer_name="_shnake_timer_$1"
     declare -g "$timer_name"=${EPOCHREALTIME/[^0-9]/}
 }
 
-measure_timer () {
+measure_timer() {
     local timer_name="$1"
     local -n start_time_us="_shnake_timer_$timer_name"
     local current_time_us=${EPOCHREALTIME/[^0-9]/}
@@ -231,7 +235,7 @@ measure_timer () {
 }
 
 # printfc [-f forecolor] [-b backcolor] format [arguments]
-printfc () {
+printfc() {
     local forecolor backcolor
     local OPTIND OPTARG opt
     while getopts "f:b:" opt; do
@@ -249,7 +253,7 @@ printfc () {
     printf "%s%s$format%s" "$forecolor" "$backcolor" "$@" "$RST"
 }
 
-repeat () {
+repeat() {
     local times="$1"
     local string="$2"
     local spaces
@@ -257,16 +261,19 @@ repeat () {
     printf "%s" "${spaces// /$string}"
 }
 
-cleanup () {
+cleanup() {
     if $disable_checkwinsize; then
         shopt -u checkwinsize
+    fi
+    if $touch_screen; then
+        click_tracking off
     fi
     stty echo
     hide_cursor off
     alternate_screen_buffer off
 }
 
-alternate_screen_buffer () {
+alternate_screen_buffer() {
     case "$1" in
         on) printf "\e[?1049h"
             ;;
@@ -277,7 +284,7 @@ alternate_screen_buffer () {
     esac
 }
 
-hide_cursor () {
+hide_cursor() {
     case "$1" in
         on) printf "\e[?25l"
             ;;
@@ -288,18 +295,29 @@ hide_cursor () {
     esac
 }
 
-move_cursor () {
+click_tracking() {
+    case "$1" in
+        on) printf '\e[?1000h\e[?1006h'
+            ;;
+        off) printf '\e[?1000l\e[?1006l'
+            ;;
+        x)
+            ;;
+    esac
+}
+
+move_cursor() {
     local y=$1
     local x=$2
     printf "\e[%d;%dH" "$y" "$x"
 }
 
-clear_screen_with_backcolor () {
+clear_screen_with_backcolor() {
     printfc -b "$1" "\e[2J"
 }
 
 # clear_point_with_backcolor x y bg
-clear_point_with_backcolor () {
+clear_point_with_backcolor() {
     local x=$1
     local y=$2
     local bg=$3
@@ -310,7 +328,7 @@ clear_point_with_backcolor () {
 }
 
 # clear_rectangle_with_backcolor x y w h bg
-clear_rectangle_with_backcolor () {
+clear_rectangle_with_backcolor() {
     local x=$1
     local y=$2
     local w=$3
@@ -324,7 +342,22 @@ clear_rectangle_with_backcolor () {
     done
 }
 
-clear_disposed_cells () {
+# draw_button x y w h t fg bg
+draw_button() {
+    local x=$1
+    local y=$2
+    local w=$3
+    local h=$4
+    local t=$5
+    local fg=$6
+    local bg=$7
+    local wt=${#t}
+
+    clear_rectangle_with_backcolor "$x" "$y" "$w" "$h" "$bg"
+    draw_sprite "$t" $((x + (w - wt) / 2)) $((y + h / 2)) "$fg" "$bg"
+}
+
+clear_disposed_cells() {
     local cell cell_x cell_y
     for cell in "${disposed_cells[@]}"; do
         read -r cell_x cell_y <<< "$cell"
@@ -335,17 +368,21 @@ clear_disposed_cells () {
     disposed_cells=()
 }
 
-check_winsize () {
+check_winsize() {
     (:)
     if [[ "$old_lines" -ne "$LINES" || "$old_columns" -ne "$COLUMNS" ]]; then
+        old_lines="$LINES"
+        old_columns="$COLUMNS"
         center_draw_window
+        return 0
     fi
 
     old_lines="$LINES"
     old_columns="$COLUMNS"
+    return 1
 }
 
-draw_bordered_rectangle () {
+draw_bordered_rectangle() {
     local x=$1
     local y=$2
     local w=$3
@@ -364,7 +401,31 @@ draw_bordered_rectangle () {
     printfc -f "$DFG" -b "$DBG" "\u2514%s\u2518" "$(repeat "$w" $'\u2500')"
 }
 
-center_draw_window () {
+get_click() {
+    local keycode="$1"
+    local prefix btn act col row seq char c
+
+    # Some terminals may send press and release events contiguously. Print them
+    # line by line
+    while IFS= read -rsn1 char; do
+        # Detect start of ANSI escape sequence
+        if [[ "$char" == $'\e' ]]; then
+            read -rsn2 -t 0.01 prefix
+            if [[ "$prefix" == "[<" ]]; then
+                seq=""
+                # Read until 'M' (press) or 'm' (release)
+                while IFS= read -rsn1 c && [[ "$c" != "M" && "$c" != "m" ]]; do
+                    seq+="$c"
+                done
+                IFS=';' read -r btn col row <<< "$seq"
+                act=$([[ "$c" == "M" ]] && echo "down" || echo "up")
+                printf '%s %s %s %s\n' "$btn" "$act" "$col" "$row"
+            fi
+        fi
+    done <<< "$keycode"
+}
+
+center_draw_window() {
     local w=$((cell_width * width))
     local h=$((cell_height * height))
     local screen_top
@@ -375,6 +436,10 @@ center_draw_window () {
     # Center virtual game screen
     (( screen_w = w + 2 ))
     (( screen_h = h + 5 ))
+
+    if $touch_screen; then
+        (( screen_h = screen_h + 3 * button_h + 3 ))
+    fi
 
     local mesline1 mesline2 mesline3 mesline4
     while [[ $COLUMNS -lt $screen_w || $LINES -lt $screen_h ]]; do
@@ -392,6 +457,7 @@ center_draw_window () {
 
     (( screen_top  = ( ( LINES   - screen_h ) / 2 ) + 1 ))
     (( screen_left = ( ( COLUMNS - screen_w ) / 2 ) + 1 ))
+
     (( window_top  = screen_top + 3 ))
     (( window_left = screen_left ))
 
@@ -406,19 +472,71 @@ center_draw_window () {
 
     # Draw window borders
     draw_bordered_rectangle $window_left $window_top $w $h
+
+    if $touch_screen; then
+        ub_x=$((screen_left + (screen_w - button_w) / 2))
+        ub_y=$((window_top + h + 3))
+        lb_x=$screen_left
+        lb_h=$(( button_h * 2 + 1 ))
+        lb_y=$((window_top + h + 4 + button_h))
+        ob_x=$ub_x
+        ob_y=$lb_y
+        rb_x=$((screen_left + screen_w - button_w))
+        rb_y=$lb_y
+        rb_h=$lb_h
+        db_x=$ub_x
+        db_y=$((window_top + h + 5 + 2 * button_h))
+        qb_x=$lb_x
+        qb_y=$ub_y
+        qb_h=$(( (button_h + 1) / 2 ))
+
+        ub=("$ub_x" "$ub_y" "$button_w" "$button_h" UP   )
+        lb=("$lb_x" "$lb_y" "$button_w" "$lb_h"     LEFT )
+        ob=("$ob_x" "$ob_y" "$button_w" "$button_h" OK   )
+        rb=("$rb_x" "$rb_y" "$button_w" "$rb_h"     RIGHT)
+        db=("$db_x" "$db_y" "$button_w" "$button_h" DOWN )
+        qb=("$qb_x" "$qb_y" "$button_w" "$qb_h"     BACK )
+
+        draw_button "${ub[@]}" "$DFG" "$DBG"
+        draw_button "${lb[@]}" "$DFG" "$DBG"
+        draw_button "${ob[@]}" "$DFG" "$DBG"
+        draw_button "${rb[@]}" "$DFG" "$DBG"
+        draw_button "${db[@]}" "$DFG" "$DBG"
+        draw_button "${qb[@]}" "$DFG" "${CLRS[BRED]}"
+    fi
+
+    local banner_key
+
     if "$show_banner"; then
         show_banner
-        read -r -s
+        while true; do
+            revert_button
+            get_key banner_key "0.01"
+
+            if [[ "$banner_key" == $'\n' ]]; then
+                show_banner=false
+                break
+            fi
+
+            if check_winsize; then
+                return
+            fi
+        done
         center_draw_window
     fi
     snake_needs_redraw=true
     food_needs_redraw=true
 }
 
-init_window () {
+init_window() {
     trap 'cleanup; exit' EXIT INT TERM
     alternate_screen_buffer on
     hide_cursor on
+    if $touch_screen; then
+        click_tracking on
+        declare -a -g ub lb ob rb db qb
+        declare -a -g highlighted_button
+    fi
     stty -echo
 
     if shopt checkwinsize >/dev/null; then
@@ -431,18 +549,17 @@ init_window () {
     old_lines="$LINES"
     old_columns="$COLUMNS"
     show_banner=true
-    # TODO Add on-screen buttons and mouse support for easier control in
-    # touch screen environments (eg. Termux)
+
     center_draw_window
 }
 
-sort_array () {
+sort_array() {
     local -n _sa_arr="$1"
     local _sa_len="${#_sa_arr[@]}"
     local _sa_tmp_arr=()
     local _sa_i _sa_j
     for _sa_i in "${_sa_arr[@]}"; do
-        ((_sa_tmp_arr[$_sa_i]++))
+        ((_sa_tmp_arr[_sa_i]++))
     done
     _sa_arr=()
     for _sa_i in "${!_sa_tmp_arr[@]}"; do
@@ -452,7 +569,7 @@ sort_array () {
     done
 }
 
-get_high_score () {
+get_high_score() {
     local date time score
     high_score=0
     if ! [[ -r "$SCORE_BOARD_FILE" && -s "$SCORE_BOARD_FILE" ]]; then
@@ -475,11 +592,11 @@ get_high_score () {
     fi
 }
 
-save_high_score () {
+save_high_score() {
     printf "%(%Y-%m-%d %H:%M:%S)T %d\n" "-1" "$score" >> "$SCORE_BOARD_FILE"
 }
 
-save_state () {
+save_state() {
     local saved_score="$score"
     local saved_snake=("${snake[@]}")
     local saved_food_x="$food_x"
@@ -496,7 +613,29 @@ save_state () {
     } > "$SAVE_FILE"
 }
 
-get_key () {
+revert_button() {
+    if (( ${#highlighted_button[@]} > 0 )) &&
+        timeout_event_triggered 50 btn_hl_last_update_time_us; then
+            draw_button "${highlighted_button[@]}" "$DFG" "$DBG"
+            highlighted_button=()
+            btn_hl_last_update_time_us=''
+    fi
+}
+
+highlight_button() {
+    local -n _btn="$1"
+
+    draw_button "${_btn[@]}" "$DFG" "${CLRS[BBLU]}"
+    highlighted_button=( "${_btn[@]}" )
+    btn_hl_last_update_time_us=${EPOCHREALTIME/[^0-9]/}
+
+    # (
+    #     native_sleep 0.1
+    #     draw_button "${_btn[@]}" "$DFG" "$DBG"
+    # ) &
+}
+
+get_key() {
     local -n __key="$1"
     local t="$2"
     local read_char
@@ -512,9 +651,62 @@ get_key () {
             __key+="$read_char"
         done
     fi
+
+    local click btn act col row
+    if $touch_screen; then
+        # TODO: Blink clicked button and/or ring_bell
+        click="$(get_click "$__key")"
+        if [[ -z "$click" ]]; then return; fi
+        while read -r btn act col row; do
+            if [[ -z "$btn" ]]; then
+                continue
+            fi
+            if ! [[ "$btn" == "0" && "$act" == "down" ]]; then
+                __key=""
+                continue
+            fi
+            if ((col >= ob_x && col < ob_x + button_w)) &&
+                ((row >= ob_y && row < ob_y + button_h)); then
+                __key=$'\n'
+                highlight_button ob
+                return
+            fi
+            if ((col >= ub_x && col < ub_x + button_w)) &&
+                ((row >= ub_y && row < ub_y + button_h)); then
+                __key="${UP_KEYS[0]}"
+                highlight_button ub
+                return
+            fi
+            if ((col >= db_x && col < db_x + button_w)) &&
+                ((row >= db_y && row < db_y + button_h)); then
+                __key="${DOWN_KEYS[0]}"
+                highlight_button db
+                return
+            fi
+            if ((col >= lb_x && col < lb_x + button_w)) &&
+                ((row >= lb_y && row < lb_y + lb_h)); then
+                __key="${LEFT_KEYS[0]}"
+                highlight_button lb
+                return
+            fi
+            if ((col >= rb_x && col < rb_x + button_w)) &&
+                ((row >= rb_y && row < rb_y + rb_h)); then
+                __key="${RIGHT_KEYS[0]}"
+                highlight_button rb
+                return
+            fi
+            if ((col >= qb_x && col < qb_x + button_w)) &&
+                ((row >= qb_y && row < qb_y + qb_h)); then
+                __key="q"
+                return
+            fi
+
+            __key=""
+        done <<< "$click"
+    fi
 }
 
-draw_menu_items () {
+draw_menu_items() {
     local menu_colors_normal=("$DFG" "$DBG")
     local menu_colors_focused=("${CLRS[GRN]}" "${CLRS[BBLK]}")
     local i
@@ -524,11 +716,12 @@ draw_menu_items () {
         else
             local -n menu_colors="menu_colors_normal"
         fi
-        draw_sprite " ${menu_items[i]} " $((menu_x + 1)) $((menu_y + 1 + i)) "${menu_colors[@]}"
+        draw_sprite " ${menu_items[i]} " $((menu_x + 1)) $((menu_y + 1 + i)) \
+            "${menu_colors[@]}"
     done
 }
 
-ask_continue () {
+ask_continue() {
     menu_items=("Continue" "New Game")
     selection=0
     local w=10
@@ -550,7 +743,9 @@ ask_continue () {
     local menu_key
     local up_down=("${UP_KEYS[@]}" "${DOWN_KEYS[@]}" $'\t')
     while true; do
-        get_key menu_key
+        revert_button
+        get_key menu_key 0.01
+
         if [[ "$menu_key" == $'\n' ]]; then
             break
         fi
@@ -566,7 +761,7 @@ ask_continue () {
     return "$selection"
 }
 
-init_game () {
+init_game() {
     declare -a -g disposed_cells
     declare -a -g key_queue
     declare -a -g high_five
@@ -597,7 +792,7 @@ init_game () {
 }
 
 # draw_sprite s x y fg bg
-draw_sprite () {
+draw_sprite() {
     local s="$1"
     local x="$2"
     local y="$3"
@@ -608,7 +803,7 @@ draw_sprite () {
     printfc -f "$fg" -b "$bg" "$s"
 }
 
-draw_digit () {
+draw_digit() {
     local s="$1"
     local x="$2"
     local y="$3"
@@ -626,7 +821,7 @@ draw_digit () {
 }
 
 # item_in_array item array
-item_in_array () {
+item_in_array() {
     local _iia_needle="$1"
     local -n _iia_haystack="$2"
     local _iia_item
@@ -638,7 +833,7 @@ item_in_array () {
     return 1
 }
 
-generate_random_food () {
+generate_random_food() {
     food_x=$((RANDOM % width))
     food_y=$((RANDOM % height))
 
@@ -649,7 +844,7 @@ generate_random_food () {
     food_needs_redraw=true
 }
 
-draw_food () {
+draw_food() {
     if "$food_needs_redraw"; then
         local x=$(( window_left + 1 + food_x * cell_width  ))
         local y=$(( window_top  + 1 + food_y * cell_height ))
@@ -658,7 +853,7 @@ draw_food () {
     fi
 }
 
-draw_snake_section () {
+draw_snake_section() {
     local index="$1"
     local section="${snake[$index]}"
     local section_x section_y
@@ -672,7 +867,7 @@ draw_snake_section () {
     draw_sprite "$sprite" $x $y "$DFG" "$DBG"
 }
 
-draw_snake () {
+draw_snake() {
     local snake_length="${#snake[@]}"
     local i
     if "$snake_needs_redraw"; then
@@ -686,16 +881,16 @@ draw_snake () {
     fi
 }
 
-draw_score () {
+draw_score() {
     move_cursor $((window_top - 2)) $((window_left + 1))
     printfc -f "$DFG" -b "$DBG" "%04d" "$score"
 }
 
-ring_bell () {
+ring_bell() {
     printf '\a'
 }
 
-show_score () {
+show_score() {
     local dig_w=3 dig_h=5 # as cells
     local dig_num=4
     local gap=1 # as cells
@@ -733,24 +928,24 @@ show_score () {
     draw_sprite "$text" "$txt_left" "$txt_top" "$DFG" "$DBG"
 }
 
-show_banner () {
+show_banner() {
     local ban_w=50
     local ban_h=10
     local left=$(( window_left + 1 + ( cell_width * width - ban_w ) / 2 ))
     local top=$(( window_top + ( cell_height * height - ban_h ) / 2 ))
     draw_digit "$BANNER" $left $top "$DFG" "$DBG"
-    show_banner=false
     draw_sprite "Press Enter to Start" $left $((top + ban_h + 1)) "$DFG" "$DBG"
 }
 
-game_over () {
+game_over() {
     snake_reset
     # disposed_cells+=("$food_x $food_y")
     printf "" > "$SAVE_FILE"
     generate_random_food
     running=false
     key_queue=()
-    if [[ $score -gt "${high_five[@]: -5:1}" ]]; then
+    local fifth="${high_five[@]: -5:1}"
+    if [[ $score -gt $fifth ]]; then
         save_high_score
     fi
     get_high_score
@@ -761,7 +956,9 @@ game_over () {
 
     local go_key
     while true; do
-        get_key go_key
+        revert_button
+        get_key go_key 0.01
+
         if [[ "$go_key" == $'\n' ]]; then
             break
         fi
@@ -772,7 +969,7 @@ game_over () {
     center_draw_window
 }
 
-check_collision_with_food () {
+check_collision_with_food() {
     if [[ "${snake[0]}" == "$food_x $food_y" ]]; then
         disposed_cells+=("$food_x $food_y")
         generate_random_food
@@ -781,7 +978,7 @@ check_collision_with_food () {
         # ring_bell
     fi
 }
-check_collision_with_edges () {
+check_collision_with_edges() {
     local head="${snake[0]}"
     local head_x head_y
     read -r head_x head_y <<< "$head"
@@ -792,7 +989,7 @@ check_collision_with_edges () {
         game_over
     fi
 }
-check_collision_with_tail  () {
+check_collision_with_tail() {
     local -a tail
     local head="${snake[0]}"
     tail=("${snake[@]}")
@@ -803,7 +1000,7 @@ check_collision_with_tail  () {
     fi
 }
 
-snake_reset () {
+snake_reset() {
     # disposed_cells+=("${snake[@]}")
     local y=$((height-1))
     local x
@@ -815,7 +1012,7 @@ snake_reset () {
     direction_y=0
 }
 
-update_snake () {
+update_snake() {
     if "$running"; then
         read -r head_x head_y <<< "${snake[0]}"
         local new_head_x=$((head_x + direction_x))
@@ -834,14 +1031,14 @@ update_snake () {
     fi
 }
 
-debug_log () {
+debug_log() {
     local message="$1"
     local row="$2"
     local cl=$'\e[2K'
     draw_sprite "$cl$message" 1 "$row" "${CLRS[LWHT]}" "${CLRS[BRED]}"
 }
 
-main () {
+main() {
     # TODO process arguments to:
     # - set speed (step_time)
     # - set sprite type (brackets or blocks)
@@ -849,9 +1046,11 @@ main () {
     # - use custom save file
 
     local OPTIND OPTARG opt
-    while getopts "i:" opt; do
+    while getopts "i:t" opt; do
         case $opt in
             i) step_time=$OPTARG
+                ;;
+            t) touch_screen=true
                 ;;
             \?) return 1 ;;
         esac
@@ -869,7 +1068,7 @@ main () {
 
     # MAIN GAME LOOP
     while true; do
-        if timeout_event_triggered $step_time; then
+        if timeout_event_triggered $step_time last_update_time_us; then
         # Updating Positions
             update_snake
             allow_move=true
@@ -881,6 +1080,7 @@ main () {
             draw_score
         fi
         # Event Handling
+        revert_button
         get_key key "0.01"
 
         if ! "$allow_move" && [[ -n "$key" && "${#key_queue[@]}" -lt 2 ]]; then
